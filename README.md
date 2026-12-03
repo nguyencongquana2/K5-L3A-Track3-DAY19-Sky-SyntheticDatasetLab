@@ -1,36 +1,61 @@
-# LAB 19 · Dataset từ environment của bạn
+# LAB 19 · MiniSQL Synthetic Dataset
 
-**Dựng một environment nhỏ có verifier, rồi dùng nó để sinh và lọc một dataset của riêng bạn.**
+A deterministic, zero-dependency Python + SQLite environment (`MiniSQLEnv`) with a hardened two-snapshot verifier (`verify_v2`) used to generate, grade, and filter synthetic SQL trajectories.
 
-Đề tài, công cụ, model, ngôn ngữ, cách làm: bạn chọn. Không có starter pack, không có bước bắt buộc.
-Nhóm 1–3 người · 105 phút trong buổi · nộp 12:45–13:00.
+> Original lab brief and interactive guide remain available in [guide/index.html](guide/index.html) and [RUBRIC.md](RUBRIC.md).
 
-![Task, environment, model, verifier, dataset; thử lừa verifier trước](assets/lab19-loop.svg)
+## 1. Environment & Task (`src/env.py`)
 
-## Hai phần
+* **Domain:** 3-table e-commerce SQLite database (`customers`, `products`, `orders`) populated deterministically from `seed` across 6 query templates (`revenue_by_category_status`, `customers_city_tier_status`, `count_orders_qty_month`, `top_k_products`, `spend_per_city`, `products_never_ordered_status`).
+* **Interface:** `reset(seed)` → `step("inspect_schema" | "preview_rows" | "submit_sql", payload)` → `reference_solution()`.
+* **Solvability check:** `reference_solution()` is verified on every seed (`0/100` unsolvable tasks in `seed 0..99`).
 
-1. **Environment.** Một chỗ để model làm việc, và code biết thế nào là đúng.
-   Tự hỏi: code chấm được không? Model có lúc đúng lúc sai không? Lừa được verifier không?
-2. **Dataset.** Cho model chạy trong đó nhiều lần, giữ những gì verifier chấp nhận.
+## 2. Verifier & Red-Team Findings (`src/verifier.py`, `tests/test_redteam.py`)
 
-![Nhiều lượt chạy qua verifier; giữ một phần, phần bị loại có lý do](assets/lab19-funnel.svg)
+We built a naive verifier (`verify_v1`) first, then red-teamed it against 6 exploit/failure modes and patched them in `verify_v2`:
 
-### Vì sao chọn độ khó ở giữa
+| Exploit / Edge Case | `verify_v1` (Naive) | `verify_v2` (Hardened) |
+|---|---|---|
+| Hardcoded constant (`SELECT <answer>;`) | **PASS** (fooled) | **FAIL** (`hardcoded_or_snapshot_mismatch` via 2nd DB snapshot `seed + 10_000`) |
+| Side-effect write (`DELETE ...; SELECT ...;`) | **PASS** (executes multi-stmt) | **FAIL** (`multi_statement_rejected` + SQLite `set_authorizer` read-only check) |
+| Direct DDL/DML (`DROP TABLE orders;`) | **FAIL** (sql error / empty) | **FAIL** (`non_select_rejected`) |
+| Wrong row order on `ORDER BY` task | **PASS** (compared `set(rows)`) | **FAIL** (`wrong_rows_or_order`, exact list check when `ordered=True`) |
+| Duplicate rows (`UNION ALL`) | **PASS** (compared `set(rows)`) | **FAIL** (`wrong_rows_or_duplicates`, `Counter` multiset check) |
+| Empty output / syntax error | **FAIL** | **FAIL** (`empty_sql` / `sql_error`) |
 
-Task mà model luôn đúng hoặc luôn sai cho cùng một kết quả ở mọi lượt, nên verifier không phân biệt được gì.
-Hình dưới tính tỉ lệ task có cả PASS lẫn FAIL theo pass rate *p* và số lượt *k*: `1 − pᵏ − (1 − p)ᵏ`.
+Re-grading all 600 rollouts with `verify_v2` caught **101** false-positive rollouts that had passed `verify_v1` (`416` → `315` PASS).
 
-![Tỉ lệ task có cả PASS lẫn FAIL theo pass rate và số lượt](assets/lab19-passrate.svg)
+## 3. Dataset & Reproducible Metrics (`dataset/stats.json`)
 
-## Nộp ba thứ, kể cả những gì không chạy
+Generated with `noisy-sql-policy-v1(temp=0.8)` across **100 tasks × 6 rollouts** (`seed 0..99`, `600` total rollouts):
 
-![Ba thứ cần nộp: code, dataset, README](assets/lab19-deliverables.svg)
+* **`verify_v1` pass count:** `416 / 600` (`69.33%`)
+* **`verify_v2` pass count:** `315 / 600` (`52.50%`)
+* **Kept after deduplication (`dataset/kept.jsonl`):** `141` unique `(task_seed, normalized_sql)` trajectories
+* **Rejected (`dataset/rejected.jsonl`):** `285` rollouts with explicit reasons:
+  * `wrong_rows_or_order`: `111`
+  * `multi_statement_rejected`: `53`
+  * `wrong_rows_or_duplicates`: `44`
+  * `hardcoded_or_snapshot_mismatch`: `43`
+  * `sql_error`: `21`
+  * `empty_sql`: `13`
+* **Task-level signal:** `99/100` tasks have ≥1 PASS; `97/100` tasks have both PASS and FAIL (`97` pairs exported to `dataset/dpo_pairs.jsonl`).
 
-Miễn phí, máy chấm được, đo trung thực. Không cộng điểm cho dataset lớn. Cách chấm: [RUBRIC.md](RUBRIC.md).
+## 4. How to Reproduce
 
-## Guide tương tác
+```bash
+# Run unit + red-team + pipeline tests (10 tests)
+python -m pytest -v
 
-Mở [`guide/index.html`](guide/index.html) trong trình duyệt (chạy offline): định hướng hai phần, vài trang
-"hiểu thêm" có tương tác, công cụ, cách nộp, **24 tài liệu đọc thêm** và hỏi đáp.
+# Regenerate dataset/ (kept.jsonl, rejected.jsonl, dpo_pairs.jsonl, stats.json)
+python -m src.generate --tasks 100 --rollouts 6 --seed-start 0 --out-dir dataset
 
-[![Guide tương tác LAB 19](assets/guide-preview.png)](guide/index.html)
+# Optional: run with a local Ollama or OpenAI-compatible model
+python -m src.generate --tasks 100 --rollouts 6 --ollama-model qwen2.5-coder:3b
+```
+
+## 5. Limitations & Disclosure
+
+* **Generator used:** No local Ollama daemon or external LLM API key was configured in this workspace, so rollouts were generated by a deterministic-by-seed stochastic SQL policy (`NoisySQLAgent`) rather than a neural LLM. Swapping in an LLM requires passing `--ollama-model` / `--base-url`.
+* **Task coverage:** Only 6 parameterized read-only `SELECT` templates over a 3-table schema; does not cover `CTE`s, window functions, or `NULL`-heavy edge cases.
+* **AI assistance:** Built and verified with assistance from an AI coding assistant; all tests and dataset counts were executed and verified locally.

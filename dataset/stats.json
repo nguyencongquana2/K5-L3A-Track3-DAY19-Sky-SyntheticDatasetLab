@@ -1,0 +1,27 @@
+{
+  "model": "noisy-sql-policy-v1(temp=0.8)",
+  "n_tasks": 100,
+  "k_rollouts": 6,
+  "seed_range": "0..99",
+  "total_rollouts": 600,
+  "unsolvable_tasks": 0,
+  "v1_pass_count": 416,
+  "v1_pass_rate": 0.6933,
+  "v2_pass_count": 315,
+  "v2_pass_rate": 0.525,
+  "v1_exploits_caught_by_v2": 101,
+  "kept_after_dedupe": 141,
+  "rejected_total": 285,
+  "tasks_with_at_least_one_pass": 99,
+  "tasks_with_both_pass_and_fail": 97,
+  "tasks_all_same_outcome": 3,
+  "dpo_pairs_count": 97,
+  "fail_reasons": {
+    "wrong_rows_or_order": 111,
+    "multi_statement_rejected": 53,
+    "wrong_rows_or_duplicates": 44,
+    "hardcoded_or_snapshot_mismatch": 43,
+    "sql_error": 21,
+    "empty_sql": 13
+  }
+}
